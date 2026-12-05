@@ -31,6 +31,27 @@ KINDS = ("live", "movie", "series")
 # An item must be missing this many consecutive syncs before removal is offered.
 MISSING_SYNCS_BEFORE_CLEANUP = 3
 
+# How long a cached episode list is trusted. Providers add seasons to an
+# existing series without touching its catalog row, so without this a show
+# opened once would show the same seasons forever.
+EPISODE_CACHE_TTL = 24 * 3600
+
+
+def episodes_stale(fetched_at, now: float | None = None) -> bool:
+    """Whether a cached episode list is old enough to fetch again.
+
+    `fetched_at` is the newest `series_episodes.fetched_at` for the show;
+    nothing cached counts as stale.
+    """
+    try:
+        stamp = int(fetched_at or 0)
+    except (TypeError, ValueError):
+        stamp = 0
+    if stamp <= 0:
+        return True
+    now = time.time() if now is None else now
+    return (now - stamp) >= EPISODE_CACHE_TTL
+
 
 @dataclass
 class SyncResult:

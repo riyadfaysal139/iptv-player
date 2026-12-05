@@ -303,6 +303,38 @@ class TestDatabase(unittest.TestCase):
         self.assertFalse(store.due_for_sync(store.get(playlist.id)),
                          "auto_sync off must suppress the daily refresh")
 
+    def test_scheduled_sync_catches_up_after_the_minute(self):
+        """A machine asleep at 04:00 must still refresh when it wakes."""
+        import time
+
+        from core.playlists import Playlist, scheduled_sync_due
+
+        playlist = Playlist(id=1, name="A", type=TYPE_XTREAM,
+                            auto_sync=True, sync_at_time="04:00")
+
+        def at(hour, minute, day=5):
+            return time.localtime(
+                time.mktime((2026, 12, day, hour, minute, 0, 0, 0, -1)))
+
+        self.assertFalse(scheduled_sync_due(playlist, at(3, 59)),
+                         "not before the configured time")
+        self.assertTrue(scheduled_sync_due(playlist, at(4, 0)))
+        self.assertTrue(scheduled_sync_due(playlist, at(9, 41)),
+                        "waking up late must still catch the missed refresh")
+        today = at(9, 41)
+        self.assertFalse(
+            scheduled_sync_due(playlist, today, (today.tm_year, today.tm_yday)),
+            "one attempt per day, even after a failure")
+        self.assertTrue(
+            scheduled_sync_due(playlist, at(4, 0, day=6),
+                               (today.tm_year, today.tm_yday)),
+            "the next day is a new attempt")
+        playlist.sync_at_time = "not-a-time"
+        self.assertTrue(scheduled_sync_due(playlist, at(4, 0)),
+                        "an unparseable time falls back to 04:00")
+        playlist.auto_sync = False
+        self.assertFalse(scheduled_sync_due(playlist, at(9, 41)))
+
     def test_subtitle_login_stays_out_of_the_database(self):
         """The OpenSubtitles password must live in the keychain, like the rest.
 
@@ -967,6 +999,19 @@ class TestSeriesInfoParsing(unittest.TestCase):
         self.assertEqual(self.image({"movie_image": "null", "cover": " "}), "")
         self.assertEqual(self.image({}), "")
         self.assertEqual(self.image(None), "")
+
+    def test_an_episode_cache_goes_stale_after_a_day(self):
+        """New seasons are added without touching the series' catalog row."""
+        from core.sync import EPISODE_CACHE_TTL, episodes_stale
+
+        now = time.time()
+        self.assertFalse(episodes_stale(now - 60, now))
+        self.assertFalse(episodes_stale(now - EPISODE_CACHE_TTL + 1, now))
+        self.assertTrue(episodes_stale(now - EPISODE_CACHE_TTL, now))
+        self.assertTrue(episodes_stale(now - 25 * 3600, now))
+        self.assertTrue(episodes_stale(None, now), "nothing cached is stale")
+        self.assertTrue(episodes_stale("", now))
+        self.assertTrue(episodes_stale(0, now))
 
 
 class TestPipRect(unittest.TestCase):

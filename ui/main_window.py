@@ -30,7 +30,8 @@ from core import sync as sync_mod
 from core import vlc_setup
 from core.db import Database, fold
 from core.downloads import DownloadManager, STATUS_DONE
-from core.playlists import PlaylistStore, TYPE_XTREAM
+from core.playlists import PlaylistStore, TYPE_XTREAM, scheduled_sync_due
+from ui.autosub import AutoSubtitle
 from ui import icons
 from ui.category_tree import CategoryTree, build_groups
 from ui.downloads_panel import DownloadsPanel
@@ -283,6 +284,10 @@ class MainWindow(QMainWindow):
             self.db.get_int("stream_cache_limit_gb", DEFAULT_LIMIT_GB) * 1024 ** 3)
         self._sync_thread = None
         self._episode_thread = None
+        # Series currently being refreshed in the background (cached episode
+        # list shown while the new one is fetched). Kept separate from
+        # _episode_thread so a stale reply can be recognised and ignored.
+        self._refresh_series = set()
         self._current_item = None
         self._current_series = None
         self._counts_cache = {}
@@ -601,8 +606,12 @@ class MainWindow(QMainWindow):
         right_layout.setSpacing(0)
 
         self.player = PlayerWidget()
+        self.autosub = AutoSubtitle(self, self.db, app_dir() / "subtitles")
+        self.autosub.fetched.connect(self._subtitle_downloaded)
+        self.autosub.failed.connect(self._subtitle_failed)
         self.player.errorOccurred.connect(self._on_player_error)
         self.player.playbackStarted.connect(lambda: self.downloads.set_playback_active(True))
+        self.player.playbackStarted.connect(self._maybe_autosubtitle)
         self.player.playbackStopped.connect(lambda: self.downloads.set_playback_active(False))
         self.player.playbackStopped.connect(self._idle_timer.start)
         self.player.playbackStopped.connect(self._hide_osd)
@@ -920,22 +929,28 @@ class MainWindow(QMainWindow):
             self._warn_if_expiring()
 
     def _check_schedule(self):
-        """Fire the daily refresh at the configured local time."""
+        """Fire the daily refresh once the configured time has passed.
+
+        Matching the clock minute exactly was too strict: a machine asleep at
+        04:00 missed the whole day, and a window left open for days never
+        looked again. Any tick at or after the target catches up, at most once
+        a day, and only when the catalog is actually due.
+        """
         if not self.playlist or not self.playlist.auto_sync:
             return
         now = time.localtime()
-        today = (now.tm_year, now.tm_yday)
-        target = self.playlist.sync_at_time or "04:00"
-        try:
-            hour, minute = (int(x) for x in target.split(":"))
-        except ValueError:
-            hour, minute = 4, 0
-        if now.tm_hour == hour and now.tm_min == minute and self._last_scheduled_day != today:
-            self._last_scheduled_day = today
-            self.start_sync(self.playlist)
+        if not scheduled_sync_due(self.playlist, now, self._last_scheduled_day):
+            return
+        if not self.store.due_for_sync(self.playlist):
+            return
+        self._last_scheduled_day = (now.tm_year, now.tm_yday)
+        self.start_sync(self.playlist)
 
     def start_sync(self, playlist):
-        if playlist is None or (self._sync_thread and self._sync_thread.isRunning()):
+        if playlist is None:
+            return
+        if self._sync_thread and self._sync_thread.isRunning():
+            self.statusBar().showMessage("An update is already running…", 4000)
             return
         if playlist.type == TYPE_XTREAM and not playlist.password:
             QMessageBox.warning(
@@ -965,14 +980,23 @@ class MainWindow(QMainWindow):
         self.invalidate_counts()
         self.invalidate_client()
         self.status_progress.hide()
+        self.playlist = self.store.get(self.playlist.id) if self.playlist else None
+        self.reload_catalog()
+        # After reload_catalog: it reports the live count, which used to wipe
+        # the "what actually changed" summary the user pressed Refresh for.
         if result.error:
             # A background refresh should not throw dialogs at the user.
             self.statusBar().showMessage(f"Update failed — {result.error}", 12000)
         else:
-            self.statusBar().showMessage(result.summary(), 10000)
-        self.playlist = self.store.get(self.playlist.id) if self.playlist else None
-        self.reload_catalog()
+            self.statusBar().showMessage(result.summary(), 12000)
         self._warn_if_expiring()
+        # A catalog refresh is often what brings a new season. Refresh the show
+        # the user is looking at, without making them close and reopen it.
+        if (not result.error and self.series_open and self._current_series
+                and not (self._episode_thread and self._episode_thread.isRunning())):
+            series_id = str(self._current_series[0])
+            self._refresh_series.add(series_id)
+            self._start_episode_fetch(series_id)
 
     def _warn_if_expiring(self):
         if not self.playlist or not self.playlist.exp_date:
@@ -1400,6 +1424,50 @@ class MainWindow(QMainWindow):
                              self.player.is_live)
             return
         self.statusBar().showMessage(message, 8000)
+
+    def _maybe_autosubtitle(self):
+        """Look for a subtitle when a title starts without one.
+
+        `playbackStarted` is emitted immediately after `play()`, before libVLC
+        has parsed the container, so the tracks are checked a moment later. A
+        title that has moved on in the meantime is left alone.
+        """
+        if self.playlist is None or not self.playlist.is_xtream:
+            return
+        episode = self._current_episode
+        if episode is None and getattr(self, "_playing_kind", None) != "movie":
+            return                      # live, a local file, or nothing playing
+        season = episode_number = 0
+        title = self.now_title.text()
+        if episode:
+            season = int(episode.get("season") or 0)
+            episode_number = int(episode.get("episode") or 0)
+            show = self._playing_series[1] if self._playing_series else ""
+            if show:
+                title = f"{show} — S{season:02d}E{episode_number:02d}"
+        url = getattr(self, "_play_original_url", "") or self.player.current_url
+        if not url:
+            return
+        QTimer.singleShot(
+            2500, lambda: self._autosubtitle_ready(title, season, episode_number, url))
+
+    def _autosubtitle_ready(self, title, season, episode, url):
+        if self.player.current_url != url:
+            return                      # moved on before the tracks settled
+        if any(tid >= 0 for tid, _name in self.player.subtitle_tracks()):
+            return                      # the stream brought its own
+        self.autosub.attempt(title, url=url, season=season, episode=episode)
+
+    def _subtitle_downloaded(self, path, how):
+        if self.player.add_subtitle_file(path):
+            source = "exact match" if how == "fingerprint" else "by name"
+            self.statusBar().showMessage(f"Subtitle added ({source})", 6000)
+        else:
+            self.statusBar().showMessage(
+                "Subtitle downloaded, but the player could not load it", 8000)
+
+    def _subtitle_failed(self, reason):
+        self.statusBar().showMessage(f"Subtitle: {reason}", 5000)
 
     def _on_end_reached(self):
         """Honour the bar's loop and random settings, as VLC does."""
@@ -3456,19 +3524,52 @@ class MainWindow(QMainWindow):
         # Both halves must be present: databases written before the series page
         # existed have episodes cached but no info row, and would otherwise show
         # six blank metadata lines forever.
-        if episodes and self._series_info(row[0]):
+        complete = bool(episodes and self._series_info(row[0]))
+        if complete and not self._episodes_stale(row[0]):
             self._show_series(row[0])
             return
+        if complete:
+            # The cache is old but still worth looking at. Show it now and
+            # refresh behind the page, so a slow or failed provider never hides
+            # a show that is already on disk.
+            self._show_series(row[0])
+            self._refresh_series.add(str(row[0]))
+        self._start_episode_fetch(row[0])
 
+    def _start_episode_fetch(self, series_id):
         self._episode_thread = QThread(self)
-        self._episode_worker = EpisodeWorker(self.db.path, self.playlist, row[0])
+        self._episode_worker = EpisodeWorker(self.db.path, self.playlist, series_id)
         self._episode_worker.moveToThread(self._episode_thread)
         self._episode_thread.started.connect(self._episode_worker.run)
         self._episode_worker.finished.connect(self._episodes_ready)
         self._episode_worker.finished.connect(self._episode_thread.quit)
         self._episode_thread.start()
 
+    def _episodes_stale(self, series_id) -> bool:
+        """Whether the cached episode list has earned a fresh look.
+
+        Providers add seasons to an existing series without changing its
+        catalog row, so a cached list used to be trusted forever. A catalog
+        refresh also counts: seasons that arrived with it are exactly what the
+        user pressing Refresh now is waiting for.
+        """
+        newest = self.db.scalar(
+            "SELECT MAX(fetched_at) FROM series_episodes"
+            " WHERE playlist_id=? AND series_id=?",
+            (self.playlist.id, str(series_id)),
+        )
+        if sync_mod.episodes_stale(newest):
+            return True
+        return bool(self.playlist.last_sync_at and newest
+                    and int(self.playlist.last_sync_at) > int(newest))
+
     def _episodes_ready(self, series_id, error):
+        refreshing = str(series_id) in self._refresh_series
+        self._refresh_series.discard(str(series_id))
+        # The user may have opened another show while the provider was busy;
+        # its page must not be repainted with this one's episodes.
+        if self._current_series is None or str(self._current_series[0]) != str(series_id):
+            return
         if error:
             # Cached episodes beat an error page. The account allows a single
             # connection, so a refetch fails outright whenever something is
@@ -3476,7 +3577,14 @@ class MainWindow(QMainWindow):
             # metadata is missing.
             if self._episode_rows(series_id):
                 self._show_series(series_id)
-                self.series_page.set_error(f"Showing what was already saved — {error}")
+                if refreshing:
+                    # The page already shows the cached list; a refresh that
+                    # failed is a status-bar note, not an error page.
+                    self.statusBar().showMessage(
+                        f"Could not refresh episodes — {error}", 8000)
+                else:
+                    self.series_page.set_error(
+                        f"Showing what was already saved — {error}")
             else:
                 self.series_page.set_error(f"Could not load episodes: {error}")
             return
@@ -3950,6 +4058,10 @@ class MainWindow(QMainWindow):
         ThreadedTask.drain()
         try:
             self.images.shutdown()
+        except Exception:
+            pass
+        try:
+            self.autosub.shutdown()
         except Exception:
             pass
         try:

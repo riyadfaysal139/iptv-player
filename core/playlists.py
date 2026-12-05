@@ -398,3 +398,26 @@ class PlaylistStore:
         now = now if now is not None else time.time()
         age_hours = (now - playlist.last_sync_at) / 3600.0
         return age_hours >= max(1, playlist.sync_interval_hours)
+
+
+def scheduled_sync_due(playlist: Playlist, now, last_attempt_day=None) -> bool:
+    """Whether the daily refresh may fire on this tick.
+
+    The clock only has to be at or past the configured minute, not exactly on
+    it. A desktop asleep at 04:00 used to miss its refresh for the whole day,
+    and a window left running never looked at the schedule again. Whether the
+    catalog is actually due is a separate question (`due_for_sync`).
+
+    `last_attempt_day` is the (year, yday) already tried, so a failed sync is
+    not retried every minute until midnight.
+    """
+    if playlist is None or not playlist.auto_sync:
+        return False
+    target = playlist.sync_at_time or "04:00"
+    try:
+        hour, minute = (int(part) for part in target.split(":"))
+    except (AttributeError, TypeError, ValueError):
+        hour, minute = 4, 0           # unparseable setting behaves as 04:00
+    if (now.tm_hour, now.tm_min) < (hour, minute):
+        return False
+    return last_attempt_day != (now.tm_year, now.tm_yday)
