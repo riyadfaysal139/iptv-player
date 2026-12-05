@@ -26,5 +26,8 @@ add one via **Settings ▸ Add playlist / Add M3U**.
 
 ## Prebuilt APK
 
-`dist/iptv-debug.apk` is a **debug build with no credentials** — install it and add
-your own playlist. It is debug-signed, so it is for sideloading, not the Play Store.
+Releases are published by CI: pushing a tag like `android-v1.0.0` builds the APK
+in `.github/workflows/android-apk.yml` and attaches `IPTV-Player-<tag>.apk` to a
+GitHub Release. The APK is a **debug build with no credentials** — install it and
+add your own playlist. It is debug-signed, so it is for sideloading, not the
+Play Store.
