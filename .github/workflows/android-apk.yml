@@ -1,0 +1,59 @@
+name: Android APK
+
+# Builds the Android TV APK and attaches it to its own GitHub Release.
+#
+# Push a tag like `android-v1.0.0` — the tag pattern is deliberately different
+# from the desktop's `v*`, so an Android release never triggers (or lands in)
+# a desktop release. The APK is built without credentials: provider details
+# come from local.properties, which CI does not have, so the shipped app starts
+# with no playlist and the user adds one in Settings.
+
+on:
+  push:
+    tags: ["android-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    name: Build APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build debug APK (credential-free)
+        working-directory: android
+        run: gradle --no-daemon assembleDebug
+
+      - name: Name the APK after the tag
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk \
+             "IPTV-Player-${GITHUB_REF_NAME}.apk"
+          ls -lh IPTV-Player-*.apk
+
+      - name: Attach to the Android release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: IPTV-Player-*.apk
+          body: |
+            ## IPTV Player for Android TV — ${{ github.ref_name }}
+
+            Sideload this APK on an Android TV / Fire TV style device (min API 23).
+            It is signed with the **debug key** and ships **without any provider
+            credentials** — add your own source under **Settings ▸ Add playlist**
+            or **Add M3U**.
+
+            Feature parity with the desktop app is tracked in
+            [`android/docs/PARITY.md`](https://github.com/${{ github.repository }}/blob/main/android/docs/PARITY.md).
