@@ -1284,6 +1284,45 @@ public class MainActivity extends Activity {
         applyTheme();
         RemoteServer.track(this);
         RemoteServer.start();
+        if (prefs.getLong("refresh_requested_at", 0) > 0) {
+            prefs.edit().remove("refresh_requested_at").apply();
+            reloadCatalog();
+        }
+    }
+
+    /**
+     * Settings' "Refresh catalog" lands here. Clearing Cache/CacheStore is not
+     * enough on its own: the panes and adapters still hold the old lists, so
+     * every screen would keep painting the catalog the app started with.
+     */
+    private void reloadCatalog() {
+        Cache.clear();
+        CacheStore.clear(this);
+        prefs.edit().putLong("last_daily_sync", System.currentTimeMillis()).apply();
+
+        for (List<Channel> list : dataByKind.values()) list.clear();
+        for (GridAdapter adapter : adaptersByKind.values()) adapter.notifyDataSetChanged();
+        categories.clear();
+        if (categoryAdapter != null) categoryAdapter.notifyDataSetChanged();
+        selectedCategory = -1;
+
+        homeLoaded = false;
+        homeRailOffset = 0;
+        railsContainer.removeAllViews();
+        tabRails.removeAllViews();
+        railOrder.clear();
+        railMemory.clear();
+        heroUrl = null;
+        heroTitle.setText("");
+        heroMeta.setText("");
+        heroDesc.setText("");
+        heroArt.setImageDrawable(null);
+
+        // Same entry point the tabs use, with nothing left to hit in the cache.
+        selectTab(currentTab);
+        updated.setText("updated " + android.text.format.DateFormat.format(
+                "dd MMM HH:mm", System.currentTimeMillis()));
+        toast("Catalog refreshed");
     }
 
     @Override

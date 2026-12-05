@@ -75,8 +75,16 @@ public class SettingsActivity extends Activity {
         actions.addView(button("Refresh catalog", () -> {
             Cache.clear();
             CacheStore.clear(this);
+            // Hand the reload to MainActivity: clearing the cache alone left
+            // its in-memory lists and the visible grid untouched, so the
+            // button appeared to do nothing.
+            getSharedPreferences("iptv", MODE_PRIVATE).edit()
+                    .putLong("last_daily_sync", System.currentTimeMillis())
+                    .putLong("refresh_requested_at", System.currentTimeMillis())
+                    .apply();
             renderSyncInfo();
-            toast("Catalog cleared — it will re-sync as you browse");
+            toast("Refreshing catalog…");
+            finish();
         }));
         actions.addView(button(Theme.light(this) ? "Theme: Light" : "Theme: Dark", () -> {
             Theme.setLight(this, !Theme.light(this));

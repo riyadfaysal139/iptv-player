@@ -45,6 +45,15 @@
   </provides>
 
   <releases>
+    <release version="1.5.2" date="2026-12-04">
+      <description>
+        <p>The catalog refresh now catches up after a missed schedule and can
+        be triggered from the menu again; opening a show older than a day
+        re-fetches its seasons, so newly added seasons appear. A missing
+        automatic-subtitle handler that prevented the app from starting has
+        been restored.</p>
+      </description>
+    </release>
     <release version="1.5.1" date="2026-11-26">
       <description>
         <p>The fullscreen control bar follows the picture onto whichever

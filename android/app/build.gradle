@@ -20,8 +20,8 @@ android {
         applicationId "com.minipc.iptv"
         minSdk 23
         targetSdk 34
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "1.1"
         buildConfigField "String", "DEF_HOST", "\"${cred('iptvHost')}\""
         buildConfigField "String", "DEF_USER", "\"${cred('iptvUser')}\""
         buildConfigField "String", "DEF_PASS", "\"${cred('iptvPass')}\""
