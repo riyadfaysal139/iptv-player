@@ -3648,14 +3648,17 @@ class MainWindow(QMainWindow):
         )
         menu.exec(position)
 
-    def _download_episode(self, episode):
-        if not episode or not self._current_series:
+    def _download_episode(self, episode, series=None):
+        if not episode:
             return
+        series = series or self._current_series or self._playing_series
         client = self.client()
         url = client.episode_url(episode["episode_id"], episode["ext"])
         self.downloads.enqueue(
-            self.playlist.id, "series", self._current_series[0], episode["title"], url,
-            episode_id=str(episode["episode_id"]), show=self._current_series[1],
+            self.playlist.id, "series", series[0] if series else "",
+            episode["title"], url,
+            episode_id=str(episode["episode_id"]),
+            show=series[1] if series else (episode.get("title") or "Series"),
             season=episode["season"], episode=episode["episode"], ext=episode["ext"],
         )
         self.statusBar().showMessage(f"Queued {episode['title']}", 4000)
@@ -3863,16 +3866,38 @@ class MainWindow(QMainWindow):
         menu.exec(self.list_view.viewport().mapToGlobal(point))
 
     def download_current(self):
+        # While an episode is playing, _current_item is the series row; its id
+        # is a series id and /movie/<series id> is refused by the portal. The
+        # Download button means the episode in that case.
+        if self._current_episode is not None:
+            self._download_episode(
+                self._current_episode,
+                series=self._playing_series or self._current_series)
+            return
         if self._current_item is None:
             self.statusBar().showMessage("Select something to download first", 4000)
             return
         if self.kind == "live":
             self.record_row(self._current_item)
+        elif self.kind == "series":
+            self.statusBar().showMessage(
+                "Open the show and pick an episode to download", 4000)
         else:
             self.download_row(self._current_item)
 
     def download_row(self, row):
         if not self.playlist or not self.playlist.is_xtream:
+            return
+        # A series row has a series id, not a movie id. Queueing it as a movie
+        # used to produce /movie/<series id>.mp4 and fail with 405/406/451.
+        is_movie = self.db.scalar(
+            "SELECT 1 FROM streams WHERE playlist_id=? AND kind='movie'"
+            " AND stream_id=?",
+            (self.playlist.id, str(row[0])),
+        )
+        if not is_movie:
+            self.statusBar().showMessage(
+                "That is a series — open it and pick an episode to download", 5000)
             return
         client = self.client()
         ext = row[4] or "mp4"

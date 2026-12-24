@@ -45,6 +45,15 @@
   </provides>
 
   <releases>
+    <release version="1.5.3" date="2026-12-23">
+      <description>
+        <p>Download now queues the episode that is playing instead of
+        requesting the show's series id as a movie, and refuses a series row
+        rather than producing a URL the portal rejects. A refused download on
+        an expired account says so and names the expiry instead of only
+        showing the HTTP status.</p>
+      </description>
+    </release>
     <release version="1.5.2" date="2026-12-04">
       <description>
         <p>The catalog refresh now catches up after a missed schedule and can

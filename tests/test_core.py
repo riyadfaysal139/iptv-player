@@ -356,6 +356,31 @@ class TestDatabase(unittest.TestCase):
                          "the subtitle password leaked into the database file")
 
 
+class TestDownloadErrors(unittest.TestCase):
+    """A refused download should name an expired subscription, not a bare code."""
+
+    def setUp(self):
+        from core.downloads import http_error_message
+
+        self.message = http_error_message
+
+    def test_an_expired_account_explains_406_and_451(self):
+        now = 1_000_000
+        for status in (401, 402, 403, 406, 451):
+            self.assertEqual(
+                self.message(status, now - 1, now),
+                f"Subscription expired — renew with your provider (HTTP {status})")
+
+    def test_a_live_account_keeps_the_status_code(self):
+        now = 1_000_000
+        self.assertEqual(self.message(406, now + 3600, now),
+                         "Server returned HTTP 406")
+        self.assertEqual(self.message(451, None, now),
+                         "Server returned HTTP 451")
+        self.assertEqual(self.message(500, now - 1, now),
+                         "Server returned HTTP 500")
+
+
 class TestVLSub(unittest.TestCase):
     """The keyless OpenSubtitles path, tested without touching the network."""
 

@@ -31,6 +31,29 @@ STATUS_PAUSED = "paused"
 STATUS_DONE = "done"
 STATUS_FAILED = "failed"
 
+# Statuses providers use to refuse a request from an account they consider
+# expired. Cloudflare fronts some portals and answers 451 for the same case;
+# others answer 406 (Not Acceptable) or 403.
+EXPIRED_HTTP_STATUSES = (401, 402, 403, 406, 451)
+
+
+def http_error_message(status: int, exp_date, now: float | None = None) -> str:
+    """Explain a refused media request, naming expiry when it is the cause.
+
+    A bare "Server returned HTTP 406" sends the user looking for a broken
+    downloader when the subscription simply ran out.
+    """
+    if status in EXPIRED_HTTP_STATUSES:
+        now = time.time() if now is None else now
+        try:
+            expired = bool(exp_date) and int(exp_date) <= now
+        except (TypeError, ValueError):
+            expired = False
+        if expired:
+            return (f"Subscription expired — renew with your provider "
+                    f"(HTTP {status})")
+    return f"Server returned HTTP {status}"
+
 _ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
@@ -264,8 +287,12 @@ class DownloadManager:
             headers = {"Range": f"bytes={offset}-"} if offset else {}
             resp = self.session.get(job.url, headers=headers, stream=True, timeout=(15, 120))
             if resp.status_code not in (200, 206):
+                status = resp.status_code
                 resp.close()
-                self._fail(job, f"Server returned HTTP {resp.status_code}")
+                exp = self.db.scalar(
+                    "SELECT exp_date FROM playlists WHERE id=?", (job.playlist_id,)
+                )
+                self._fail(job, http_error_message(status, exp))
                 return
             if offset and resp.status_code == 200:
                 offset = 0  # server ignored the range; start over
